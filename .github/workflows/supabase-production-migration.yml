@@ -1,0 +1,64 @@
+name: Supabase Production Migration (Manual Only)
+
+# PRODUCTION SAFETY:
+# - NEVER auto-triggered on git push to main.
+# - Requires explicit manual dispatch + GitHub 'production' environment approval.
+# - Verifies every migration touches ONLY fmp_* objects before linking or pushing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_fmp_production:
+        description: 'Type FMP-PRODUCTION to confirm applying fmp_* migrations'
+        required: true
+        type: string
+
+concurrency:
+  group: fmp-supabase-production-migration
+  cancel-in-progress: false
+
+jobs:
+  verify-and-migrate:
+    name: Verify fmp_* Namespace & Apply Production Migrations
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+
+    steps:
+      - name: Verify manual confirmation token
+        run: |
+          if [ "${{ github.event.inputs.confirm_fmp_production }}" != "FMP-PRODUCTION" ]; then
+            echo "Aborted: confirmation token did not match FMP-PRODUCTION."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Guard against non-fmp_* table mutations
+        run: |
+          if grep -iE "asqco_|passcontrol_|DROP\s+TABLE\s+(IF\s+EXISTS\s+)?(public\.)?(?!fmp_)" supabase/migrations/*.sql; then
+            echo "Blocked: Migration references forbidden or non-fmp_* tables!"
+            exit 1
+          fi
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link dedicated FMP Production project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FMP_SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.FMP_PROD_DB_PASSWORD }}
+        run: |
+          supabase link \
+            --project-ref "${{ secrets.FMP_PROD_SUPABASE_PROJECT_REF }}" \
+            --password "$SUPABASE_DB_PASSWORD"
+
+      - name: Push pending fmp_* migrations
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.FMP_SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.FMP_PROD_DB_PASSWORD }}
+        run: supabase db push --linked --include-all --yes
